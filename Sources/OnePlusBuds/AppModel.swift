@@ -66,7 +66,12 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
     @Published var customMediaPath = "" { didSet { UserDefaults.standard.set(customMediaPath, forKey: "customMediaPath") } }
     @Published var customBlur = 12.0 { didSet { UserDefaults.standard.set(customBlur, forKey: "customBlur") } }
     @Published var language: AppLanguage = .auto {
-        didSet { UserDefaults.standard.set(language.rawValue, forKey: "language"); Lang.current = language }
+        willSet { Lang.current = newValue }
+        didSet {
+            UserDefaults.standard.set(language.rawValue, forKey: "language")
+            Lang.current = language
+            status = statusProvider()
+        }
     }
     @Published var cachedBattery: [Proto.BatteryEntry] = []
     @Published var tapCounter = 0
@@ -95,13 +100,18 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
     private var reconnectTimer: Timer?
     private var wasConnected = false
     private var batteryNotificationShown = false
-    private var lastBatterySummary: String?
     private var ancAuto = false
-    private var pendingAck: [UInt8: String] = [:]
+    private var pendingAck: [UInt8: () -> String] = [:]
+    private var statusProvider: () -> String = { tr("Select a device and press Connect") }
     private var lastStateRequest = Date.distantPast
     private var connectToken = 0
     private var lastNotifKey = ""
     private var lastNotifTime = Date.distantPast
+
+    private func setStatus(_ make: @escaping () -> String) {
+        statusProvider = make
+        status = make()
+    }
 
     override init() {
         let dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
@@ -114,6 +124,7 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
         let ud = UserDefaults.standard
         language = AppLanguage(rawValue: ud.string(forKey: "language") ?? "") ?? .auto
         Lang.current = language
+        status = statusProvider()
         liquidGlass = ud.object(forKey: "liquidGlass") as? Bool ?? true
         showPopup = ud.object(forKey: "showPopup") as? Bool ?? true
         popupShowBattery = ud.object(forKey: "popupShowBattery") as? Bool ?? true
@@ -152,8 +163,13 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
         guard ready else { return "" }
         switch anyInEar { case .some(true): return tr("Worn"); case .some(false): return tr("Not worn"); case .none: return "" }
     }
-    var batterySummary: String {
-        batteryEntries.map { "\(tr($0.name)): \($0.percent)%\($0.charging ? " ⚡" : "")" }.joined(separator: "  •  ")
+    private func formatBattery(_ entries: [Proto.BatteryEntry]) -> String {
+        entries.map { "\(tr($0.name)): \($0.percent)%\($0.charging ? " ⚡" : "")" }.joined(separator: "  •  ")
+    }
+    var batterySummary: String { formatBattery(batteryEntries) }
+    private var lastBatterySummary: String? {
+        let src = batteryEntries.isEmpty ? cachedBattery : batteryEntries
+        return src.isEmpty ? nil : formatBattery(src)
     }
     var currentMac: String? {
         if !selectedMac.isEmpty { return selectedMac }
@@ -223,7 +239,13 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
             let cur = (self.currentMac ?? "").lowercased().replacingOccurrences(of: ":", with: "-")
             let isBuds = Proto.isSupportedName(name)
             guard (!cur.isEmpty && addr == cur) || isBuds else { return }
-            if cur.isEmpty || addr != cur { self.loadDevices() }
+            if cur.isEmpty || addr != cur {
+                self.loadDevices()
+                if isBuds, let match = self.devices.first(where: { self.normalize($0.mac).lowercased() == addr }) {
+                    self.selectedMac = match.mac
+                    self.updateProfile()
+                }
+            }
             self.connect()
         }
     }
@@ -246,6 +268,13 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
         snap.level = levelSel ?? ""
         snap.worn = anyInEar == nil ? -1 : (anyInEar! ? 1 : 0)
         snap.lang = Lang.code
+        // Disconnected: never leave the last battery / mode on the widget — it shows a placeholder instead.
+        if !ready {
+            snap.battery = []
+            snap.mode = "none"
+            snap.level = ""
+            snap.worn = -1
+        }
         var cmp = snap
         cmp.updated = Date(timeIntervalSince1970: 0)
         let enc = JSONEncoder(); enc.dateEncodingStrategy = .secondsSince1970
@@ -257,6 +286,19 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
         let w = DispatchWorkItem { WidgetCenter.shared.reloadAllTimelines() }
         widgetReloadWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: w)
+    }
+
+    /// Called when the app quits: the widget must not keep showing stale data while nothing updates it.
+    func markWidgetOffline() {
+        var s = WidgetIO.load() ?? WidgetSnapshot()
+        s.ready = false
+        s.battery = []
+        s.mode = "none"
+        s.level = ""
+        s.worn = -1
+        s.updated = Date()
+        WidgetIO.save(s)
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     /// oneplusbuds://mode/anc|adaptive|trans|off — used by the widget's buttons.
@@ -275,24 +317,34 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
     func loadDevices() {
         let paired = (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? []
         var list: [BudsDevice] = []
-        var preferred: BudsDevice?
+        var preferred: BudsDevice?      // OnePlus buds (default priority)
+        var fallback: BudsDevice?       // Nord / OPPO, used only if no OnePlus buds are paired
         for d in paired {
             let name = d.name ?? d.addressString ?? "?"
             let n = name.lowercased()
             guard Proto.isSupportedName(name), let addr = d.addressString else { continue }
             let item = BudsDevice(name: name, mac: addr)
             list.append(item)
-            if preferred == nil || n.contains("buds 4") { preferred = item }
+            let isOnePlus = n.contains("oneplus") && n.contains("buds")
+            if isOnePlus {
+                if preferred == nil || n.contains("buds 4") { preferred = item }
+            } else if fallback == nil {
+                fallback = item
+            }
         }
+        preferred = preferred ?? fallback
         devices = list
         if let p = preferred, !list.contains(where: { $0.mac == selectedMac }) { selectedMac = p.mac }
         if list.isEmpty {
             selectedMac = ""
-            status = paired.isEmpty
-                ? tr("No paired OnePlus Buds found — pair in System Settings → Bluetooth or type a MAC")
-                : tr("Type a MAC, then Connect")
+            let noPaired = paired.isEmpty
+            setStatus {
+                noPaired
+                    ? tr("No paired OnePlus Buds found — pair in System Settings → Bluetooth or type a MAC")
+                    : tr("Type a MAC, then Connect")
+            }
         } else if !ready && !connecting {
-            status = tr("Select a device and press Connect")
+            setStatus { tr("Select a device and press Connect") }
         }
         updateProfile()
     }
@@ -319,6 +371,7 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
     func updateProfile() {
         let name = currentDeviceName ?? ""
         isPro3 = name.range(of: "3 Pro", options: .caseInsensitive) != nil
+              || name.range(of: "Pro 3", options: .caseInsensitive) != nil
     }
 
     private func isDeviceConnected(_ mac: String) -> Bool {
@@ -335,7 +388,7 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
         guard let mac = currentMac else { return }
         if isDeviceConnected(mac) { connect() }
         else {
-            status = tr("Waiting for earbuds to connect to macOS…")
+            setStatus { tr("Waiting for earbuds to connect to macOS…") }
             startReconnectWatcher()
         }
     }
@@ -349,10 +402,10 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
 
     // MARK: Connect
     func connect() {
-        guard let mac = currentMac else { status = tr("Pick a device or type a MAC first"); return }
+        guard let mac = currentMac else { setStatus { tr("Pick a device or type a MAC first") }; return }
         guard !connecting else { return }
         guard let dev = IOBluetoothDevice(addressString: normalize(mac)) else {
-            status = tr("Invalid MAC address"); return
+            setStatus { tr("Invalid MAC address") }; return
         }
         updateProfile()
         if isDeviceConnected(mac) { showConnectedPopup() }
@@ -363,7 +416,7 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
         pollTimer?.invalidate()
         closeChannel()
         rxBuffer.removeAll()
-        status = trf("Connecting to %@…", mac)
+        setStatus { trf("Connecting to %@…", mac) }
 
         connectToken += 1
         let token = connectToken
@@ -371,7 +424,7 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
         let r = dev.openRFCOMMChannelAsync(&ch, withChannelID: BluetoothRFCOMMChannelID(resolveChannel(dev)), delegate: self)
         if r != kIOReturnSuccess {
             connecting = false
-            status = trf("Waiting for earbuds to connect… (error %d)", Int(r))
+            setStatus { trf("Waiting for earbuds to connect… (error %d)", Int(r)) }
             startReconnectWatcher()
             return
         }
@@ -382,7 +435,7 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
             guard let self, self.connectToken == token, self.connecting else { return }
             self.closeChannel()
             self.connecting = false
-            self.status = tr("Waiting for earbuds to connect…")
+            self.setStatus { tr("Waiting for earbuds to connect…") }
             self.startReconnectWatcher()
         }
     }
@@ -401,7 +454,7 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
             if error != kIOReturnSuccess {
                 self.connecting = false
                 self.channel = nil
-                self.status = trf("Waiting for earbuds to connect… (error %d)", Int(error))
+                self.setStatus { trf("Waiting for earbuds to connect… (error %d)", Int(error)) }
                 self.startReconnectWatcher()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
                     guard let self, !self.ready, !self.connecting, let mac = self.currentMac,
@@ -454,7 +507,8 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
         connectedAt = Date()
         batteryNotificationShown = false
         reconnectTimer?.invalidate()
-        status = trf("Connected to %@", currentMac ?? "")
+        let mac = currentMac ?? ""
+        setStatus { trf("Connected to %@", mac) }
         requestBattery()
         requestFullState()
         startPollTimer()
@@ -476,10 +530,11 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
             popups.show(.disconnected(title), duration: 3)
         }
         ready = false
+        bothInCase = nil; anyInEar = nil
         popupShownSession = false
         batteryEntries = []
         pollTimer?.invalidate()
-        status = tr("Reconnecting…")
+        setStatus { tr("Reconnecting…") }
         startReconnectWatcher()
     }
 
@@ -512,7 +567,7 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
         let r = p.withUnsafeMutableBytes { raw -> IOReturn in
             ch.writeSync(raw.baseAddress, length: UInt16(packet.count))
         }
-        if r != kIOReturnSuccess { status = trf("Send failed (error %d)", Int(r)) }
+        if r != kIOReturnSuccess { setStatus { trf("Send failed (error %d)", Int(r)) } }
         log(packet, incoming: false)
     }
 
@@ -538,21 +593,25 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
     }
 
     /// Send a command and show "…" until the earbuds ack it.
-    func command(_ packet: [UInt8], _ label: String) {
-        guard ready else { status = tr("Not connected"); return }
+    func command(_ packet: [UInt8], _ label: @escaping () -> String) {
+        guard ready else { setStatus { tr("Not connected") }; return }
         lastUserCommand = Date()
-        let label = tr(label)
         if packet.count > 4 { pendingAck[packet[4]] = label }
         send(packet)
-        status = label + "…"
+        setStatus { label() + "…" }
+    }
+
+    func command(_ packet: [UInt8], _ key: String) {
+        command(packet) { tr(key) }
     }
 
     // MARK: Incoming
     private func handlePacket(_ d: [UInt8]) {
         if d.count >= 10 && d[5] == 0x84 {
             let cmd = d[4]
-            if let label = pendingAck.removeValue(forKey: cmd) {
-                status = d[9] == 0 ? "\(label) ✓" : "\(label) failed (error \(d[9]))"
+            if let makeLabel = pendingAck.removeValue(forKey: cmd) {
+                let code = d[9]
+                setStatus { code == 0 ? "\(makeLabel()) ✓" : trf("%@ failed (error %d)", makeLabel(), Int(code)) }
             }
         }
 
@@ -652,7 +711,6 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
     private func applyBattery(_ d: [UInt8]) {
         guard let entries = Proto.decodeBattery(d) else { return }
         batteryEntries = entries
-        lastBatterySummary = batterySummary
         if entries != cachedBattery {
             cachedBattery = entries
             let arr = entries.map { WidgetBattery(name: $0.name, percent: $0.percent, charging: $0.charging) }
@@ -736,13 +794,14 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
         guard ready else { return }
         let v = Int(bassValue.rounded())
         let vs = "\(v > 0 ? "+" : "")\(v)"
-        command(Proto.featureSwitch(0x1D, on: on), on ? trf("BassWave on (%@)", vs) : tr("BassWave off"))
+        command(Proto.featureSwitch(0x1D, on: on)) { on ? trf("BassWave on (%@)", vs) : tr("BassWave off") }
         if on { send(Proto.bassWave(v)) }
     }
     func commitBassValue() {
         guard ready, bassOn else { return }
         let v = Int(bassValue.rounded())
-        command(Proto.bassWave(v), trf("BassWave %@", "\(v > 0 ? "+" : "")\(v)"))
+        let vs = "\(v > 0 ? "+" : "")\(v)"
+        command(Proto.bassWave(v)) { trf("BassWave %@", vs) }
     }
 
     // MARK: Custom EQ
@@ -751,24 +810,30 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
         return t.isEmpty ? "Custom" : t
     }
     func createCustomEq() {
-        guard ready else { status = tr("Not connected"); return }
-        command(Proto.customEq(name: effectiveEqName, db: bands.map { Int($0.rounded()) }, op: 1, eqId: 0),
-                trf("Create EQ '%@'", effectiveEqName))
+        guard ready else { setStatus { tr("Not connected") }; return }
+        let name = effectiveEqName
+        command(Proto.customEq(name: name, db: bands.map { Int($0.rounded()) }, op: 1, eqId: 0)) {
+            trf("Create EQ '%@'", name)
+        }
         send(Proto.getCustomEq)
     }
     func selectCustomEq() {
-        guard ready else { status = tr("Not connected"); return }
+        guard ready else { setStatus { tr("Not connected") }; return }
         guard let id = selectedSlot, let eq = customSlots.first(where: { $0.id == id }) else {
-            status = tr("Slot is empty — create an EQ first"); return
+            setStatus { tr("Slot is empty — create an EQ first") }; return
         }
-        command(Proto.customEq(name: eq.name, db: eq.db, op: 2, eqId: id), trf("Select EQ '%@' (slot %d)", eq.name, Int(id)))
+        command(Proto.customEq(name: eq.name, db: eq.db, op: 2, eqId: id)) {
+            trf("Select EQ '%@' (slot %d)", eq.name, Int(id))
+        }
     }
     func deleteCustomEq() {
-        guard ready else { status = tr("Not connected"); return }
+        guard ready else { setStatus { tr("Not connected") }; return }
         guard let id = selectedSlot, let eq = customSlots.first(where: { $0.id == id }) else {
-            status = tr("Slot is empty — nothing to delete"); return
+            setStatus { tr("Slot is empty — nothing to delete") }; return
         }
-        command(Proto.customEq(name: eq.name, db: eq.db, op: 3, eqId: id), trf("Delete EQ '%@' (slot %d)", eq.name, Int(id)))
+        command(Proto.customEq(name: eq.name, db: eq.db, op: 3, eqId: id)) {
+            trf("Delete EQ '%@' (slot %d)", eq.name, Int(id))
+        }
         send(Proto.getCustomEq)
     }
 
@@ -790,10 +855,11 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
     }
 
     func setGesture(cat: UInt8, gid: UInt8, name: String, item: ActionItem) {
+        let sideKey = gestureSide == 1 ? "Left" : "Right"
         gestureMap[GestureKey(side: gestureSide, cat: cat, gid: gid)] = item.id
-        let side = tr(gestureSide == 1 ? "Left" : "Right")
-        command(Proto.setGesture(side: gestureSide, category: cat, gesture: gid, action: item.id),
-                "\(side) \(name) -> \(tr(item.label))")
+        command(Proto.setGesture(side: gestureSide, category: cat, gesture: gid, action: item.id)) {
+            "\(tr(sideKey)) \(tr(name)) -> \(tr(item.label))"
+        }
     }
 
     // MARK: Login item
@@ -801,7 +867,8 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
         do {
             if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
         } catch {
-            status = trf("Login item failed: %@", error.localizedDescription)
+            let msg = error.localizedDescription
+            setStatus { trf("Login item failed: %@", msg) }
         }
         startAtLogin = SMAppService.mainApp.status == .enabled
     }

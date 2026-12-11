@@ -26,6 +26,7 @@ struct ContentView: View {
         .animation(.spring(response: 0.45, dampingFraction: 0.8), value: m.noiseSel)
         .animation(.spring(response: 0.45, dampingFraction: 0.8), value: m.bassOn)
         .frame(minWidth: 440, idealWidth: 480, minHeight: 560)
+        .navigationTitle(m.title)
         .preferredColorScheme(.dark)
     }
 
@@ -69,7 +70,7 @@ struct ContentView: View {
                 Picker("", selection: $m.language) {
                     ForEach(AppLanguage.allCases) { Text($0.label).tag($0) }
                 }
-                .labelsHidden().pickerStyle(.segmented).frame(width: 190)
+                .labelsHidden().pickerStyle(.segmented).frame(width: 225)
                 Spacer()
             }
         }
@@ -124,7 +125,7 @@ struct ContentView: View {
                 }
                 .transition(.scale(scale: 0.9).combined(with: .opacity))
             }
-            if m.anyInEar == false {
+            if m.ready && m.anyInEar == false {
                 Text(tr("Put the earbuds in your ears to change noise control"))
                     .font(.system(size: 11)).foregroundColor(.textLo)
             }
@@ -202,7 +203,7 @@ struct ContentView: View {
             Picker("", selection: Binding(
                 get: { m.gestureAction(cat: cat, gid: gid, def: def) },
                 set: { id in
-                    if let item = items.first(where: { $0.id == id }) { m.setGesture(cat: cat, gid: gid, name: tr(label), item: item) }
+                    if let item = items.first(where: { $0.id == id }) { m.setGesture(cat: cat, gid: gid, name: label, item: item) }
                 })) {
                 ForEach(items) { Text(tr($0.label)).tag($0.id) }
             }

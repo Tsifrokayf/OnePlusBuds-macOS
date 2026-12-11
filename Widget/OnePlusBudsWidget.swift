@@ -5,7 +5,7 @@ private let ruW: [String: String] = [
     "Left": "Левый", "Right": "Правый", "Case": "Кейс",
     "Noise Cancellation": "Шумоподавление", "Adaptive": "Адаптивный", "Transparency": "Прозрачность", "Off": "Выкл",
     "Not connected": "Не подключено", "Open the app": "Откройте приложение", "In ear": "В ушах", "Out of ear": "Не в ушах",
-    "ANC": "Шумодав", "Trans": "Прозр.", "Auto": "Авто", "High": "Высокий", "Moderate": "Средний", "Low": "Низкий"
+    "Connect the earbuds": "Подключите наушники", "ANC": "Шумодав", "Trans": "Прозр.", "Auto": "Авто", "High": "Высокий", "Moderate": "Средний", "Low": "Низкий"
 ]
 private func L(_ s: String, _ lang: String) -> String { lang == "ru" ? (ruW[s] ?? s) : s }
 
@@ -23,12 +23,13 @@ struct Provider: TimelineProvider {
 }
 
 struct Ring: View {
-    let label: String; let pct: Int; let charging: Bool; var size: CGFloat = 46
+    let label: String; let pct: Int; let charging: Bool; var size: CGFloat = 46; var ghost = false
     private var tint: Color { pct < 0 ? .gray : (pct <= 20 ? .red : (charging ? .green : .primary)) }
     var body: some View {
         VStack(spacing: 3) {
             ZStack {
-                Circle().stroke(.primary.opacity(0.15), lineWidth: 5)
+                Circle().stroke(.primary.opacity(ghost ? 0.25 : 0.15),
+                                style: StrokeStyle(lineWidth: 5, lineCap: .round, dash: ghost ? [1, 8] : []))
                 Circle().trim(from: 0, to: pct < 0 ? 0 : CGFloat(pct) / 100)
                     .stroke(tint, style: StrokeStyle(lineWidth: 5, lineCap: .round)).rotationEffect(.degrees(-90))
                 Text(pct < 0 ? "–" : "\(pct)").font(.system(size: size * 0.32, weight: .semibold, design: .rounded))
@@ -96,14 +97,51 @@ struct WidgetView: View {
         }
     }
 
+    var ghostRings: some View {
+        let sz: CGFloat = family == .systemSmall ? 40 : 52
+        return HStack(spacing: family == .systemSmall ? 8 : 14) {
+            Ring(label: L("Left", lang), pct: -1, charging: false, size: sz, ghost: true)
+            Ring(label: L("Right", lang), pct: -1, charging: false, size: sz, ghost: true)
+            Ring(label: L("Case", lang), pct: -1, charging: false, size: sz, ghost: true)
+        }
+        .opacity(0.6)
+    }
+
+    /// Placeholder shown while the earbuds are disconnected (no stale battery / mode).
+    @ViewBuilder var offline: some View {
+        let icon = Image(systemName: "antenna.radiowaves.left.and.right.slash").foregroundStyle(.secondary)
+        switch family {
+        case .systemSmall:
+            Spacer(minLength: 0)
+            ghostRings
+            Text(L("Not connected", lang)).font(.caption2.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
+        case .systemMedium:
+            HStack(alignment: .center, spacing: 16) {
+                ghostRings
+                VStack(alignment: .leading, spacing: 4) {
+                    icon.font(.title3)
+                    Text(L("Not connected", lang)).font(.callout.weight(.semibold))
+                    Text(L("Connect the earbuds", lang)).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }
+        default:
+            Spacer(minLength: 0)
+            VStack(spacing: 10) {
+                icon.font(.system(size: 30))
+                Text(L("Not connected", lang)).font(.headline)
+                Text(L("Connect the earbuds", lang)).font(.caption).foregroundStyle(.secondary)
+                ghostRings.padding(.top, 6)
+            }
+            .frame(maxWidth: .infinity)
+            Spacer(minLength: 0)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             header
-            if !s.ready && s.battery.isEmpty {
-                Spacer()
-                Text(L("Not connected", lang)).font(.callout).foregroundStyle(.secondary)
-                Text(L("Open the app", lang)).font(.caption2).foregroundStyle(.tertiary)
-                Spacer()
+            if !s.ready {
+                offline
             } else {
                 switch family {
                 case .systemSmall:

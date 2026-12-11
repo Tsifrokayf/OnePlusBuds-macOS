@@ -101,4 +101,9 @@ private let ruTable: [String: String] = [
     "Packets: %d": "Пакетов: %d", "Auto-scroll": "Автопрокрутка", "Probe features": "Опрос функций",
     "Copy all": "Копировать всё", "Clear": "Очистить", "Send hex": "Отправить hex",
     "Reading battery…": "Читаем батарею…",
+    "%@ failed (error %d)": "%@ — ошибка (%d)",
+    "Not connected to earbuds.": "Нет подключения к наушникам.",
+    "Invalid hex string (needs an even number of hex characters).": "Неверная HEX-строка (нужно чётное число HEX-символов).",
+    "Invalid hex digits.": "Неверные HEX-символы.",
+    "Long touch & hold": "Долгое удержание",
 ]

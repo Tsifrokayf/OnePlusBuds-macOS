@@ -42,11 +42,12 @@ struct LogView: View {
                     .onSubmit(send)
                 Button(tr("Send hex"), action: send)
             }
-            if let error { Text(error).font(.system(size: 11)).foregroundColor(.red) }
+            if let error { Text(tr(error)).font(.system(size: 11)).foregroundColor(.red) }
         }
         .padding(12)
         .background(Color.bg)
         .frame(minWidth: 640, minHeight: 360)
+        .navigationTitle(tr("Packet log"))
         .preferredColorScheme(.dark)
     }
 

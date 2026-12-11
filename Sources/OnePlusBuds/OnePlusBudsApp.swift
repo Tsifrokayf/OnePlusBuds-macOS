@@ -19,6 +19,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        AppModel.shared?.markWidgetOffline()
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
         urls.forEach { AppModel.shared?.handleURL($0) }
     }
@@ -62,6 +66,12 @@ struct MenuContent: View {
         Toggle(tr("Liquid Glass"), isOn: $m.liquidGlass)
         Toggle(tr("Connect popup"), isOn: $m.showPopup)
         Toggle(tr("Start at login"), isOn: Binding(get: { m.startAtLogin }, set: { m.setStartAtLogin($0) }))
+        Menu(tr("Language")) {
+            Picker("", selection: $m.language) {
+                ForEach(AppLanguage.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.inline)
+        }
         Divider()
         Button(tr("Quit")) {
             m.shutdown()

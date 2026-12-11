@@ -202,7 +202,7 @@ struct ThemedConnectCard: View {
                 .symbolEffect(.bounce, value: bounce)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
-                    .lineLimit(1).fixedSize()
+                    .lineLimit(1).minimumScaleFactor(0.85)
                 Text(tr("Connected")).font(.system(size: 12)).foregroundColor(Color.white.opacity(0.65))
             }
             Spacer(minLength: 6)

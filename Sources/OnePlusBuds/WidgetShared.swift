@@ -24,7 +24,9 @@ struct WidgetSnapshot: Codable, Equatable {
         battery: [WidgetBattery(name: "Left", percent: 80, charging: false),
                   WidgetBattery(name: "Right", percent: 78, charging: false),
                   WidgetBattery(name: "Case", percent: 64, charging: true)],
-        mode: "anc", level: "Auto", worn: 1, lang: "en", updated: Date())
+        mode: "anc", level: "Auto", worn: 1,
+        lang: Locale.preferredLanguages.first?.hasPrefix("ru") == true ? "ru" : "en",
+        updated: Date())
 }
 
 enum WidgetIO {
