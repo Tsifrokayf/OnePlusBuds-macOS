@@ -4,8 +4,10 @@ import SwiftUI
 private let ruW: [String: String] = [
     "Left": "Левый", "Right": "Правый", "Case": "Кейс",
     "Noise Cancellation": "Шумоподавление", "Adaptive": "Адаптивный", "Transparency": "Прозрачность", "Off": "Выкл",
-    "Not connected": "Не подключено", "Open the app": "Откройте приложение", "In ear": "В ушах", "Out of ear": "Не в ушах",
-    "Connect the earbuds": "Подключите наушники", "ANC": "Шумодав", "Trans": "Прозр.", "Auto": "Авто", "High": "Высокий", "Moderate": "Средний", "Low": "Низкий"
+    "Not connected": "Не подключено", "Open the app": "Откройте приложение", "In ear": "В ушах", "Out of ear": "Не в ушах", "In case": "В кейсе",
+    "Connect the earbuds": "Подключите наушники", "ANC": "Шумодав", "Trans": "Прозр.", "Auto": "Авто",
+    "High": "Высокий", "Moderate": "Средний", "Low": "Низкий",
+    "Less noise": "Меньше шума", "Standard": "Стандартный", "More noise": "Больше шума"
 ]
 private func L(_ s: String, _ lang: String) -> String { lang == "ru" ? (ruW[s] ?? s) : s }
 
@@ -63,15 +65,16 @@ struct WidgetView: View {
     func bat(_ n: String) -> WidgetBattery? { s.battery.first { $0.name.lowercased().hasPrefix(n) } }
 
     var modes: [(String, String, String)] {
+        guard s.showNoiseControl else { return [] }
         var m = [("anc", "waveform.path.ecg", L("ANC", lang))]
-        if !s.isPro3 { m.append(("adaptive", "sparkles", L("Adaptive", lang))) }
+        if s.showAdaptive { m.append(("adaptive", "sparkles", L("Adaptive", lang))) }
         m += [("trans", "ear.and.waveform", L("Trans", lang)), ("off", "ear", L("Off", lang))]
         return m
     }
     var modeTitle: String {
         switch s.mode {
         case "anc": return L("Noise Cancellation", lang) + (s.level.isEmpty ? "" : " · " + L(s.level, lang))
-        case "adaptive": return L("Adaptive", lang)
+        case "adaptive": return L("Adaptive", lang) + (s.level.isEmpty ? "" : " · " + L(s.level, lang))
         case "trans": return L("Transparency", lang)
         case "off": return L("Off", lang)
         default: return "—"

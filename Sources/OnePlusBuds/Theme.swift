@@ -129,20 +129,57 @@ struct PillButton: View {
 struct Card<Content: View>: View {
     @EnvironmentObject var m: AppModel
     let title: String
+    let collapseKey: String?
     let content: Content
-    init(title: String, @ViewBuilder content: () -> Content) {
+    @State private var collapsed: Bool
+    @State private var hoveringHeader = false
+
+    init(title: String, collapseKey: String? = nil, @ViewBuilder content: () -> Content) {
         self.title = title
+        self.collapseKey = collapseKey
         self.content = content()
+        let saved = collapseKey.map { UserDefaults.standard.bool(forKey: "cardCollapsed.\($0)") } ?? false
+        self._collapsed = State(initialValue: saved)
     }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title.uppercased())
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(.textLo)
-                .tracking(0.8)
-            content
+        VStack(alignment: .leading, spacing: collapsed ? 0 : 10) {
+            if let key = collapseKey {
+                Button {
+                    let next = !collapsed
+                    UserDefaults.standard.set(next, forKey: "cardCollapsed.\(key)")
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        collapsed = next
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(title.uppercased())
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(hoveringHeader ? .textHi : .textLo)
+                            .tracking(0.8)
+                        Spacer()
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(hoveringHeader ? .textHi : .textLo.opacity(0.85))
+                            .rotationEffect(.degrees(collapsed ? -90 : 0))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hoveringHeader = $0 }
+            } else {
+                Text(title.uppercased())
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.textLo)
+                    .tracking(0.8)
+            }
+            if !collapsed {
+                content
+                    .transition(.opacity)
+            }
         }
-        .padding(14)
+        .padding(.horizontal, 14)
+        .padding(.vertical, collapsed ? 11 : 14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassSurface(RoundedRectangle(cornerRadius: m.liquidGlass ? 22 : 12), glass: m.liquidGlass)
     }
@@ -165,11 +202,12 @@ struct RingGauge: View {
     private var target: Double { percent < 0 ? 0 : Double(percent) / 100 }
 
     var body: some View {
-        VStack(spacing: 5) {
+        let strokeW = max(3.4, size * 0.095)
+        VStack(spacing: size < 44 ? 3 : 5) {
             ZStack {
-                Circle().stroke(Color.white.opacity(0.15), lineWidth: 5)
+                Circle().stroke(Color.white.opacity(0.15), lineWidth: strokeW)
                 Circle().trim(from: 0, to: shown)
-                    .stroke(color, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                    .stroke(color, style: StrokeStyle(lineWidth: strokeW, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                 VStack(spacing: 0) {
                     Text(percent < 0 ? "–" : "\(percent)")
@@ -182,13 +220,13 @@ struct RingGauge: View {
             }
             .frame(width: size, height: size)
             Text(label)
-                .font(.system(size: 10.5, weight: .medium))
+                .font(.system(size: size < 44 ? 9.5 : 10.5, weight: .medium))
                 .foregroundColor(Color.white.opacity(0.6))
                 .lineLimit(1)
                 .fixedSize()
         }
         .onAppear { withAnimation(.easeOut(duration: 0.6).delay(0.05)) { shown = target } }
-        .onChange(of: percent) { _ in withAnimation(.easeInOut(duration: 0.6)) { shown = target } }
+        .onChange(of: percent) { _, _ in withAnimation(.easeInOut(duration: 0.6)) { shown = target } }
     }
 }
 
@@ -199,11 +237,11 @@ struct EarbudIndicator: View {
     @State private var flashR = false
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 5) {
             bud("L", flash: flashL)
             bud("R", flash: flashR)
         }
-        .onChange(of: m.tapCounter) { _ in
+        .onChange(of: m.tapCounter) { _, _ in
             if m.tapSide != 2 {
                 flashL = true
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { flashL = false }
@@ -216,15 +254,66 @@ struct EarbudIndicator: View {
     }
 
     private func bud(_ t: String, flash: Bool) -> some View {
-        ZStack {
-            Capsule().fill(m.anyInEar == true ? Color.accent : Color.pill)
-                .frame(width: 20, height: 34)
-            Text(t).font(.system(size: 10, weight: .bold)).foregroundColor(.white)
+        let active = m.anyInEar == true
+        return ZStack {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(active ? Color.accent.opacity(0.92) : Color.white.opacity(0.10))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(active ? Color.white.opacity(0.28) : Color.white.opacity(0.16), lineWidth: 0.7)
+                )
+                .frame(width: 22, height: 22)
+            Text(t)
+                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                .foregroundColor(active ? .white : .textHi)
         }
-        .scaleEffect(flash ? 1.4 : 1)
-        .shadow(color: flash ? Color.accent : .clear, radius: flash ? 12 : 0)
+        .scaleEffect(flash ? 1.3 : 1)
+        .shadow(color: flash ? Color.accent : .clear, radius: flash ? 10 : 0)
         .animation(.spring(response: 0.25, dampingFraction: 0.42), value: flash)
-        .animation(.easeInOut(duration: 0.4), value: m.anyInEar)
+        .animation(.easeInOut(duration: 0.35), value: m.anyInEar)
         .opacity(m.ready ? 1 : 0.4)
+    }
+}
+
+/// Wrapping horizontal chip/badge layout so pills never squash or break words mid-line.
+struct ChipFlowLayout: Layout {
+    var spacing: CGFloat = 6
+    var lineSpacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxW = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowH: CGFloat = 0
+        var usedW: CGFloat = 0
+        for sub in subviews {
+            let sz = sub.sizeThatFits(.unspecified)
+            if x > 0 && x + sz.width > maxW {
+                x = 0
+                y += rowH + lineSpacing
+                rowH = 0
+            }
+            x += sz.width + spacing
+            usedW = max(usedW, x - spacing)
+            rowH = max(rowH, sz.height)
+        }
+        return CGSize(width: min(maxW, usedW), height: y + rowH)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowH: CGFloat = 0
+        for sub in subviews {
+            let sz = sub.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + sz.width > bounds.maxX {
+                x = bounds.minX
+                y += rowH + lineSpacing
+                rowH = 0
+            }
+            sub.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(sz))
+            x += sz.width + spacing
+            rowH = max(rowH, sz.height)
+        }
     }
 }

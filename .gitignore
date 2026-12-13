@@ -1,0 +1,8 @@
+.build/
+OnePlusBuds.app/
+*.app/
+.DS_Store
+windows/**/bin/
+windows/**/obj/
+windows/**/dist/
+windows/dist/

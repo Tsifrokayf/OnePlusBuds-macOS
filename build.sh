@@ -11,6 +11,9 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/OnePlusBuds"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+if [ -d Resources/HeyMelody ]; then
+  cp -R Resources/HeyMelody "$APP/Contents/Resources/HeyMelody"
+fi
 
 # Icon: icon.png -> AppIcon.icns
 ICONSET="$(mktemp -d)/AppIcon.iconset"

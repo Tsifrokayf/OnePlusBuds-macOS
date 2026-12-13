@@ -10,6 +10,7 @@ let package = Package(
             path: "Sources/OnePlusBuds",
             linkerSettings: [
                 .linkedFramework("IOBluetooth"),
+                .linkedFramework("CoreBluetooth"),
                 .linkedFramework("ServiceManagement"),
                 .linkedFramework("UserNotifications"),
                 .linkedFramework("WidgetKit")

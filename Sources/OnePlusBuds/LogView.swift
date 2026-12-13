@@ -31,7 +31,7 @@ struct LogView: View {
                 }
                 .background(Color.card)
                 .cornerRadius(8)
-                .onChange(of: m.logLines.count) { _ in
+                .onChange(of: m.logLines.count) { _, _ in
                     if m.autoScroll, let last = m.logLines.last { proxy.scrollTo(last.id, anchor: .bottom) }
                 }
             }

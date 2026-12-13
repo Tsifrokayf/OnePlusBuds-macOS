@@ -12,19 +12,25 @@ struct WidgetSnapshot: Codable, Equatable {
     var ready = false
     var title = "OnePlus Buds"
     var isPro3 = false
+    var supportsAdaptive: Bool? = nil
+    var hasNoiseControl: Bool? = nil
     var battery: [WidgetBattery] = []
     var mode = "none"          // anc | adaptive | trans | off | none
-    var level = ""             // High / Moderate / Low / Auto
+    var level = ""             // High / Moderate / Low / Auto / Less noise / Standard / More noise
     var worn = -1              // -1 unknown, 0 not worn, 1 worn
     var lang = "en"
     var updated = Date()
 
+    var showAdaptive: Bool { supportsAdaptive ?? !isPro3 }
+    var showNoiseControl: Bool { hasNoiseControl ?? true }
+
     static let sample = WidgetSnapshot(
-        ready: true, title: "OnePlus Buds 4", isPro3: false,
+        ready: true, title: "OnePlus Buds Pro 4", isPro3: false,
+        supportsAdaptive: true, hasNoiseControl: true,
         battery: [WidgetBattery(name: "Left", percent: 80, charging: false),
                   WidgetBattery(name: "Right", percent: 78, charging: false),
                   WidgetBattery(name: "Case", percent: 64, charging: true)],
-        mode: "anc", level: "Auto", worn: 1,
+        mode: "adaptive", level: "Standard", worn: 1,
         lang: Locale.preferredLanguages.first?.hasPrefix("ru") == true ? "ru" : "en",
         updated: Date())
 }

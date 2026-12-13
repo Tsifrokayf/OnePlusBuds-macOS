@@ -139,10 +139,25 @@ final class ActivityMonitor {
             let r = self.readRunning(self.dev)
             defer { self.lastRunning = r }
             guard self.lastRunning != nil, r != self.lastRunning, !self.mediaRemoteWorks else { return }
-            self.showPlay(r)
+            self.showPlayIfFromEarbuds(r)
         }
         playWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: w)
+    }
+
+    /// Only show Play/Pause HUD when an earbud touch/pinch gesture actually triggered it —
+    /// prevents macOS notification chimes or system sounds from triggering Playing/Paused popups.
+    private func showPlayIfFromEarbuds(_ playing: Bool) {
+        guard model.earbudHUD, model.ready || dev != 0 else { return }
+        let t = Date()
+        if t.timeIntervalSince(lastGestureAt) < 3.0 {
+            showPlay(playing)
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                guard let self, self.lastGestureAt > t else { return }
+                self.showPlay(playing)
+            }
+        }
     }
 
     func showPlay(_ playing: Bool) {
@@ -189,7 +204,7 @@ final class ActivityMonitor {
             guard let self, let get = self.mrGet else { return }
             get(DispatchQueue.main) { playing in
                 self.mediaRemoteWorks = true
-                self.showPlay(playing)
+                self.showPlayIfFromEarbuds(playing)
             }
         }
     }
