@@ -9,12 +9,17 @@ enum Proto {
         ModelCatalog.isSupportedName(name)
     }
 
-    /// Models where the fixed channel 15 is known to work directly without SDP lookup.
+    /// Models where the fixed channel 15 is known to work directly if SDP has no cached record yet.
+    /// Excludes Nord models (e.g. Nord Buds 4 Pro advertises RFCOMM channel 7 via SDP).
     static func usesFixedChannel(_ name: String) -> Bool {
         let n = name.lowercased()
+        if n.contains("nord") { return false }
         return n.contains("buds 4") || n.contains("buds pro 4") || n.contains("buds 4 pro")
             || n.contains("3 pro") || n.contains("pro 3") || n.contains("buds bohr")
     }
+
+    /// Fallback RFCOMM channels probed automatically if SDP yields no working HeyMelody service.
+    static let fallbackChannels: [UInt8] = [15, 7, 16, 14, 6, 8, 9, 10, 12, 13]
 
     /// Service UUIDs the mobile app uses for models (looked up via SDP for the RFCOMM channel).
     static let serviceUUIDs = [

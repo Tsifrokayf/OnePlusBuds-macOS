@@ -198,6 +198,14 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
     private var statusProvider: () -> String = { tr("Select a device and press Connect") }
     private var lastStateRequest = Date.distantPast
     private var connectToken = 0
+    private var resolvedChannels: [String: UInt8] = [:]
+    private var pendingCandidates: [(channel: UInt8, trusted: Bool)] = []
+    private var activeCandidateChannel: UInt8 = Proto.channel
+    private var activeCandidateTrusted = true
+    private var activeChannelOpened = false
+    private var candidateGotValidFrame = false
+    private var probePromoted = false
+    private var sdpQueryTriggered = false
     private var lastNotifKey = ""
     private var lastNotifTime = Date.distantPast
 
@@ -629,10 +637,26 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
         updateProfile()
     }
 
-    /// Channel 15 for the verified models; for others try the SDP record of the model's exact UUID + Melody UUIDs.
-    private func resolveChannel(_ dev: IOBluetoothDevice) -> UInt8 {
-        if Proto.usesFixedChannel(dev.name ?? "") { return Proto.channel }
-        let uuids = [profile.uuid] + Proto.serviceUUIDs.filter { $0 != profile.uuid }
+    /// Builds prioritized RFCOMM candidates: cached channel -> SDP match for profile/HeyMelody UUIDs
+    /// -> unknown 128-bit vendor SDP services -> fallback channels (15, 7, 16, 14, ...).
+    private func resolveCandidateChannels(_ dev: IOBluetoothDevice, mac: String) -> [(channel: UInt8, trusted: Bool)] {
+        let key = normalize(mac).uppercased()
+        var result: [(channel: UInt8, trusted: Bool)] = []
+        var seen = Set<UInt8>()
+        func add(_ ch: UInt8, trusted: Bool) {
+            guard ch >= 1, ch <= 30, !seen.contains(ch) else { return }
+            seen.insert(ch)
+            result.append((ch, trusted))
+        }
+
+        // 0. Cached working channel for this MAC in this session
+        if let cached = resolvedChannels[key] {
+            add(cached, trusted: true)
+        }
+
+        // 1. Exact SDP match for profile UUID + known HeyMelody/OPPO/realme UUIDs
+        let uuids = [profile.uuid] + Proto.serviceUUIDs.filter { $0.caseInsensitiveCompare(profile.uuid) != .orderedSame }
+        var matchedSdp = false
         for s in uuids {
             guard let u = UUID(uuidString: s) else { continue }
             var bytes = [UInt8](repeating: 0, count: 16)
@@ -642,11 +666,59 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
             var id: BluetoothRFCOMMChannelID = 0
             if rec.getRFCOMMChannelID(&id) == kIOReturnSuccess, id > 0 {
                 log(Array("SDP \(s) -> channel \(id)".utf8), incoming: false)
-                return UInt8(id)
+                let isPlainSpp = s.caseInsensitiveCompare("00001101-0000-1000-8000-00805F9B34FB") == .orderedSame
+                add(UInt8(id), trusted: !isPlainSpp)
+                if !isPlainSpp { matchedSdp = true }
             }
         }
-        dev.performSDPQuery(nil)
-        return Proto.channel
+
+        // 2. Inspect all cached SDP records: find unknown custom 128-bit vendor services
+        //    and record standard SIG profile channels (HFP/HSP/PBAP/etc.) to skip during fallback probing.
+        var standardProfileChannels = Set<UInt8>()
+        if let records = dev.services as? [IOBluetoothSDPServiceRecord] {
+            for rec in records {
+                var id: BluetoothRFCOMMChannelID = 0
+                guard rec.getRFCOMMChannelID(&id) == kIOReturnSuccess, id > 0 else { continue }
+                let ch = UInt8(id)
+                let hasCustomVendorUuid = Self.recordHasCustomVendorUUID(rec)
+                if hasCustomVendorUuid {
+                    add(ch, trusted: false)
+                } else if !seen.contains(ch) {
+                    standardProfileChannels.insert(ch)
+                }
+            }
+        }
+
+        // 3. Trigger an async SDP refresh if no known vendor UUID was found in macOS's cache
+        if !matchedSdp {
+            dev.performSDPQuery(nil)
+            sdpQueryTriggered = true
+        }
+
+        // 4. Classic fixed channel 15 + auto-probe fallback channels (excluding standard HFP/HSP/PBAP)
+        let ch15Trusted = Proto.usesFixedChannel(dev.name ?? "")
+        add(Proto.channel, trusted: ch15Trusted || result.isEmpty)
+        for ch in Proto.fallbackChannels where !standardProfileChannels.contains(ch) {
+            add(ch, trusted: false)
+        }
+        return result
+    }
+
+    private static let btSigBaseTail: [UInt8] = [0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB]
+
+    private static func recordHasCustomVendorUUID(_ rec: IOBluetoothSDPServiceRecord) -> Bool {
+        guard let attr = rec.getAttributeDataElement(0x0001),
+              let items = attr.getArrayValue() as? [IOBluetoothSDPDataElement] else { return false }
+        for item in items {
+            guard let uuid = item.getUUIDValue() else { continue }
+            let raw = uuid.bytes
+            let len = Int(uuid.length)
+            if len == 16 {
+                let bytes = Array(UnsafeBufferPointer(start: raw.assumingMemoryBound(to: UInt8.self), count: 16))
+                if Array(bytes[4..<16]) != btSigBaseTail { return true }
+            }
+        }
+        return false
     }
 
     func updateProfile(resetHardwareId: Bool = true) {
@@ -753,9 +825,37 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
 
         connectToken += 1
         let token = connectToken
+        sdpQueryTriggered = false
+        pendingCandidates = resolveCandidateChannels(dev, mac: mac)
+        openNextCandidate(dev: dev, mac: mac, token: token)
+    }
+
+    private func openNextCandidate(dev: IOBluetoothDevice, mac: String, token: Int) {
+        guard connectToken == token else { return }
+        guard !pendingCandidates.isEmpty else {
+            connecting = false
+            setStatus { tr("Waiting for earbuds to connect…") }
+            startReconnectWatcher()
+            return
+        }
+        let next = pendingCandidates.removeFirst()
+        activeCandidateChannel = next.channel
+        activeCandidateTrusted = next.trusted
+        activeChannelOpened = false
+        candidateGotValidFrame = false
+        probePromoted = false
+        closeChannel()
+        frameAssembler.reset()
+
         var ch: IOBluetoothRFCOMMChannel?
-        let r = dev.openRFCOMMChannelAsync(&ch, withChannelID: BluetoothRFCOMMChannelID(resolveChannel(dev)), delegate: self)
+        let r = dev.openRFCOMMChannelAsync(&ch, withChannelID: BluetoothRFCOMMChannelID(next.channel), delegate: self)
         if r != kIOReturnSuccess {
+            if dev.isConnected() && !pendingCandidates.isEmpty {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                    self?.openNextCandidate(dev: dev, mac: mac, token: token)
+                }
+                return
+            }
             connecting = false
             setStatus { trf("Waiting for earbuds to connect… (error %d)", Int(r)) }
             startReconnectWatcher()
@@ -763,12 +863,18 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
         }
         channel = ch
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
-            guard let self, self.connectToken == token, self.connecting else { return }
+        let attemptTimeout: TimeInterval = next.trusted ? 6.5 : 2.5
+        DispatchQueue.main.asyncAfter(deadline: .now() + attemptTimeout) { [weak self] in
+            guard let self, self.connectToken == token, self.connecting, !self.activeChannelOpened,
+                  self.activeCandidateChannel == next.channel, self.channel === ch else { return }
             self.closeChannel()
-            self.connecting = false
-            self.setStatus { tr("Waiting for earbuds to connect…") }
-            self.startReconnectWatcher()
+            if dev.isConnected() && !self.pendingCandidates.isEmpty {
+                self.openNextCandidate(dev: dev, mac: mac, token: token)
+            } else {
+                self.connecting = false
+                self.setStatus { tr("Waiting for earbuds to connect…") }
+                self.startReconnectWatcher()
+            }
         }
     }
 
@@ -785,9 +891,24 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
     @objc func rfcommChannelOpenComplete(_ rfcommChannel: IOBluetoothRFCOMMChannel!, status error: IOReturn) {
         DispatchQueue.main.async {
             guard rfcommChannel === self.channel else { return }
+            let mac = self.currentMac ?? ""
+            let macKey = self.normalize(mac).uppercased()
+            let token = self.connectToken
             if error != kIOReturnSuccess {
-                self.connecting = false
+                if self.resolvedChannels[macKey] == self.activeCandidateChannel {
+                    self.resolvedChannels.removeValue(forKey: macKey)
+                }
                 self.channel = nil
+                if !mac.isEmpty, let dev = IOBluetoothDevice(addressString: self.normalize(mac)),
+                   dev.isConnected(), !self.pendingCandidates.isEmpty {
+                    if !self.sdpQueryTriggered {
+                        dev.performSDPQuery(nil)
+                        self.sdpQueryTriggered = true
+                    }
+                    self.openNextCandidate(dev: dev, mac: mac, token: token)
+                    return
+                }
+                self.connecting = false
                 self.setStatus { trf("Waiting for earbuds to connect… (error %d)", Int(error)) }
                 self.startReconnectWatcher()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
@@ -797,7 +918,46 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
                 }
                 return
             }
-            self.handshake()
+            self.activeChannelOpened = true
+            if self.activeCandidateTrusted {
+                self.handshake()
+            } else {
+                // Speculatively probed channel: verify it speaks the 0xAA HeyMelody protocol before committing.
+                self.send(Proto.hello)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                    guard let self, self.connectToken == token, self.channel === rfcommChannel,
+                          !self.candidateGotValidFrame else { return }
+                    self.send(Proto.getProductId)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    guard let self, self.connectToken == token, self.channel === rfcommChannel,
+                          !self.probePromoted else { return }
+                    if self.candidateGotValidFrame {
+                        self.promoteProbedChannel(rfcommChannel, token: token, macKey: macKey)
+                    } else {
+                        self.closeChannel()
+                        if !mac.isEmpty, let dev = IOBluetoothDevice(addressString: self.normalize(mac)),
+                           dev.isConnected(), !self.pendingCandidates.isEmpty {
+                            self.openNextCandidate(dev: dev, mac: mac, token: token)
+                        } else {
+                            self.connecting = false
+                            self.setStatus { tr("Waiting for earbuds to connect…") }
+                            self.startReconnectWatcher()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func promoteProbedChannel(_ rfcommChannel: IOBluetoothRFCOMMChannel, token: Int, macKey: String) {
+        guard !probePromoted else { return }
+        probePromoted = true
+        resolvedChannels[macKey] = activeCandidateChannel
+        send(Proto.register)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self, self.connectToken == token, self.channel === rfcommChannel else { return }
+            self.onConnected()
         }
     }
 
@@ -806,6 +966,16 @@ final class AppModel: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelega
         DispatchQueue.main.async {
             guard rfcommChannel === self.channel else { return }
             for frame in self.frameAssembler.feed(bytes) {
+                if !self.candidateGotValidFrame && frame.count >= 9 && frame[0] == 0xAA {
+                    self.candidateGotValidFrame = true
+                    if let mac = self.currentMac {
+                        let macKey = self.normalize(mac).uppercased()
+                        self.resolvedChannels[macKey] = self.activeCandidateChannel
+                        if !self.activeCandidateTrusted && !self.probePromoted && self.connecting {
+                            self.promoteProbedChannel(rfcommChannel, token: self.connectToken, macKey: macKey)
+                        }
+                    }
+                }
                 self.log(frame, incoming: true)
                 self.handlePacket(frame)
             }
